@@ -110,18 +110,27 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
   const extract = useServerFn(importStatement);
   const [importYear,setImportYear]=useState(new Date().getFullYear());
   const [importBusy,setImportBusy]=useState(false);
+  const [importNotice,setImportNotice]=useState("");
   const [batch,setBatch]=useState<Array<{description:string;category:string;date:string;amount:number;type:"receita"|"despesa";classification:"fixa"|"variavel";selected:boolean}>>([]);
   const [showImport,setShowImport]=useState(false);
   async function readStatement(files: File[]) {
+    if (!files.length) return;
     setImportBusy(true);
+    setImportNotice("Preparando imagens…");
+    let found=0;
+    const notices:string[]=[];
     try {
       for(const file of files){
+        setImportNotice("Analisando "+file.name+"…");
         if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>5*1024*1024) throw new Error("Use JPG, PNG ou WebP de até 5 MB.");
         const image=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(file);});
         const result=await extract({data:{image,year:importYear}});
+        found+=result.entries.length;
+        if (!result.entries.length) notices.push(file.name+": "+(result.explanation||"Nenhuma movimentação legível. Tente outro print."));
         setBatch(previous=>[...previous,...result.entries.map(e=>({...e,date:e.date??"",classification:"variavel" as const,selected:!previous.some(p=>p.date===e.date&&p.amount===e.amount&&p.description===e.description&&p.type===e.type)&&!transactions.some(t=>t.occurred_at.slice(0,10)===e.date&&Math.abs(Number(t.amount))===e.amount&&t.kind===e.type)}))]);
       }
-    }catch(e){toast.error(e instanceof Error?e.message:"Erro ao ler extrato");}finally{setImportBusy(false);}
+      setImportNotice(found+" movimentação(ões) encontrada(s). "+notices.join(" "));
+    }catch(e){const message=e instanceof Error?e.message:"Erro ao ler extrato";setImportNotice(message);toast.error(message);}finally{setImportBusy(false);}
   }
   async function saveBatch(){
     const selected=batch.filter(e=>e.selected);
@@ -380,6 +389,7 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
           <p className="text-xs text-muted-foreground">Confira o ano, envie prints e revise antes de salvar. Possíveis duplicidades ficam desmarcadas.</p>
           <label className="block text-sm">Ano do extrato<Input type="number" min="2000" max="2100" value={importYear} onChange={e=>setImportYear(Number(e.target.value))}/></label>
           <input type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={importBusy} className="w-full text-xs" onChange={e=>{void readStatement(Array.from(e.target.files??[]));e.target.value="";}}/>
+          {importNotice && <p role="status" aria-live="polite" className="rounded-xl bg-muted/50 p-3 text-sm break-words">{importNotice}</p>}
           {batch.map((entry,i)=><div key={i} className="space-y-2 rounded-xl bg-muted/40 p-3">
             <label className="flex gap-2 text-xs"><input type="checkbox" checked={entry.selected} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,selected:e.target.checked}:x))}/>Importar · {entry.type}</label>
             <Input aria-label="Descrição" value={entry.description} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,description:e.target.value}:x))}/>
