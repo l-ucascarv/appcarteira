@@ -33,3 +33,8 @@ export const chatFinance = createServerFn({ method: "POST" })
     const { chat } = await import("./ai-finance.server");
     return chat(getRequest(), context.supabase, data.messages, context.userId, data.scope);
   });
+
+export const importStatement = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input)=>z.object({image:z.string().max(8_000_000).regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/),year:z.number().int().min(2000).max(2100)}).parse(input))
+  .handler(async ({data})=>{const {extractStatement}=await import("./ai-finance.server");return extractStatement(getRequest(),data.image,data.year);});
