@@ -16,6 +16,8 @@ import { monthlyEntries, realizedDailyBalances, realizedOpeningBalance, entryChr
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
+import { useServerFn } from "@tanstack/react-start";
+import { importStatement } from "@/lib/ai-finance.functions";
 import { EntryAiTools } from "@/components/EntryAiTools";
 import { quickEntrySchedule, type EntryClassification } from "@/lib/quick-entry";
 import { useFamilyOverview } from "@/lib/family";
@@ -105,6 +107,35 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
   const [qDate, setQDate] = useState(() => new Date().toLocaleDateString("en-CA"));
   const [qPending, setQPending] = useState(false);
   const [saving, setSaving] = useState(false);
+  const extract = useServerFn(importStatement);
+  const [importYear,setImportYear]=useState(new Date().getFullYear());
+  const [importBusy,setImportBusy]=useState(false);
+  const [batch,setBatch]=useState<Array<{description:string;category:string;date:string;amount:number;type:"receita"|"despesa";classification:"fixa"|"variavel";selected:boolean}>>([]);
+  const [showImport,setShowImport]=useState(false);
+  async function readStatement(files: File[]) {
+    setImportBusy(true);
+    try {
+      for(const file of files){
+        if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>5*1024*1024) throw new Error("Use JPG, PNG ou WebP de até 5 MB.");
+        const image=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(file);});
+        const result=await extract({data:{image,year:importYear}});
+        setBatch(previous=>[...previous,...result.entries.map(e=>({...e,date:e.date??"",classification:"variavel" as const,selected:!previous.some(p=>p.date===e.date&&p.amount===e.amount&&p.description===e.description&&p.type===e.type)&&!transactions.some(t=>t.occurred_at.slice(0,10)===e.date&&Math.abs(Number(t.amount))===e.amount&&t.kind===e.type)}))]);
+      }
+    }catch(e){toast.error(e instanceof Error?e.message:"Erro ao ler extrato");}finally{setImportBusy(false);}
+  }
+  async function saveBatch(){
+    const selected=batch.filter(e=>e.selected);
+    if(!selected.length||selected.some(e=>!e.date||!e.description.trim()||!Number.isFinite(e.amount)||e.amount<=0)){toast.error("Revise os campos selecionados.");return;}
+    setImportBusy(true);
+    try{
+      for(const entry of selected){
+        const {error}=await supabase.rpc("save_financial_entry",{p_type:entry.type,p_name:entry.description,p_amount:entry.amount,p_date:entry.date,...quickEntrySchedule(entry.type==="receita"?"entrada":"saida",entry.classification,"",entry.date<=today),p_label:entry.category||"A confirmar",p_owner:qOwner});
+        if(error)throw error;
+        setBatch(previous=>previous.filter(e=>e!==entry));
+      }
+      toast.success("Extrato importado");
+    }catch(e){toast.error(e instanceof Error?e.message:"Importação interrompida. Revise os itens restantes.");}finally{setImportBusy(false);qc.invalidateQueries();}
+  }
   const dateInputRef = useRef<HTMLInputElement>(null);
   const [showQuickCategories, setShowQuickCategories] = useState(false);
   const [showAddOptions, setShowAddOptions] = useState(false);
@@ -344,6 +375,20 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
           <div><h1 className="text-lg font-bold">✍️ Novo lançamento</h1><p className="mt-1 text-xs text-muted-foreground">Preencha os dados essenciais</p></div>
           <EntryAiTools photoOnly type={qType==="entrada"?"receita":"despesa"} description={qName} amount={qAmount} onSuggestion={suggestion=>{setQName(suggestion.description);setQAmount(suggestion.amount!==null?String(suggestion.amount):"");setQCat(suggestion.category);setQDate(suggestion.date??qDate);}}/>
         </div>
+        <Button type="button" variant="outline" className="mb-4 w-full" onClick={()=>setShowImport(v=>!v)}>📷 {showImport?"Fechar importação":"Importar extrato"}</Button>
+        {showImport && <div className="mb-5 space-y-3 rounded-xl border p-3">
+          <p className="text-xs text-muted-foreground">Confira o ano, envie prints e revise antes de salvar. Possíveis duplicidades ficam desmarcadas.</p>
+          <label className="block text-sm">Ano do extrato<Input type="number" min="2000" max="2100" value={importYear} onChange={e=>setImportYear(Number(e.target.value))}/></label>
+          <input type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={importBusy} className="w-full text-xs" onChange={e=>{void readStatement(Array.from(e.target.files??[]));e.target.value="";}}/>
+          {batch.map((entry,i)=><div key={i} className="space-y-2 rounded-xl bg-muted/40 p-3">
+            <label className="flex gap-2 text-xs"><input type="checkbox" checked={entry.selected} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,selected:e.target.checked}:x))}/>Importar · {entry.type}</label>
+            <Input aria-label="Descrição" value={entry.description} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,description:e.target.value}:x))}/>
+            <Input aria-label="Categoria" value={entry.category} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,category:e.target.value}:x))}/>
+            <div className="grid grid-cols-2 gap-2"><Input aria-label="Data" type="date" value={entry.date} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,date:e.target.value}:x))}/><Input aria-label="Valor" type="number" step="0.01" value={entry.amount} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,amount:Number(e.target.value)}:x))}/></div>
+            <select aria-label="Classificação" className="w-full rounded-lg border bg-card p-2" value={entry.classification} disabled={importBusy} onChange={e=>setBatch(b=>b.map((x,j)=>j===i?{...x,classification:e.target.value==="fixa"?"fixa":"variavel"}:x))}><option value="variavel">Variável</option><option value="fixa">Fixa</option></select>
+          </div>)}
+          <Button type="button" disabled={importBusy||!batch.some(e=>e.selected)} onClick={()=>void saveBatch()} className="w-full">{importBusy?"Processando…":"Confirmar importação ("+batch.filter(e=>e.selected).length+")"}</Button>
+        </div>}
         <form onSubmit={quickAdd} className="space-y-4">
           <Segmented label="Tipo de lançamento" value={qType} onChange={t=>{if(qType!==t){setQType(t);setQClass(null);setQInstallments("");}}} options={[{value:"saida",label:"↘ Despesa",tone:"danger"},{value:"entrada",label:"↗ Receita",tone:"success"}]}/>
           <div className="rounded-2xl bg-muted/40 px-4 py-4">
