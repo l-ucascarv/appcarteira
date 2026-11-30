@@ -89,6 +89,7 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
   const [editExpense, setEditExpense] = useState<EditableExpense | null>(null);
   const [q, setQ] = useState("");
   const [activityFilter, setActivityFilter] = useState<"todos" | "despesa" | "receita" | "recorrente">("todos");
+  const [paymentFilter, setPaymentFilter] = useState<"todos" | "realizados" | "pendentes" | "futuros" | "atrasados">("todos");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const [advancedFilters, setAdvancedFilters] = useState(false);
   const [classFilter, setClassFilter] = useState<"todas" | "fixa" | "variavel">("todas");
@@ -150,7 +151,11 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
     );
   }, [income, expenses, transactions, memberFilter, classFilter, q, sortOrder, year, month, cursor]);
 
-  const activityRows = rows.filter((row) => activityFilter === "todos" || (activityFilter === "recorrente" ? row.recurring : activityFilter === "receita" ? row.type === "entrada" : row.type === "saida"));
+  const monthPending = monthlyEntries(income, expenses, cursor).filter(e => !transactions.some(t => t.reference_id === e.id && t.kind === e.type && new Date(t.occurred_at).getFullYear() === year && new Date(t.occurred_at).getMonth() === month));
+  const pendingIn = monthPending.filter(e=>e.type==="receita").reduce((s,e)=>s+e.amount,0);
+  const pendingOut = monthPending.filter(e=>e.type==="despesa").reduce((s,e)=>s+e.amount,0);
+  const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+  const activityRows = rows.filter(r => paymentFilter==="todos" || (paymentFilter==="realizados" ? r.paid : !r.paid && (paymentFilter==="pendentes" || (paymentFilter==="futuros" ? new Date(year,month,r.day)>=todayStart : new Date(year,month,r.day)<todayStart)))).filter((row) => activityFilter === "todos" || (activityFilter === "recorrente" ? row.recurring : activityFilter === "receita" ? row.type === "entrada" : row.type === "saida"));
   const totalIn = rows.filter((r) => r.type === "entrada").reduce((s, r) => s + r.amount, 0);
   const totalOut = rows.filter((r) => r.type === "saida").reduce((s, r) => s + r.amount, 0);
   const dailyBalances = useMemo(() => realizedDailyBalances(transactions, cursor), [transactions, cursor]);
@@ -294,7 +299,14 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
             ))}
           </div>
         </section>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" className="rounded-xl bg-card p-3 text-left shadow-sm" onClick={()=>{setPaymentFilter("pendentes");setActivityFilter("despesa")}}><span className="block text-xs text-muted-foreground">📤 A pagar</span><strong className="text-danger">{brl(pendingOut)}</strong></button>
+          <button type="button" className="rounded-xl bg-card p-3 text-left shadow-sm" onClick={()=>{setPaymentFilter("pendentes");setActivityFilter("receita")}}><span className="block text-xs text-muted-foreground">📥 A receber</span><strong className="text-success">{brl(pendingIn)}</strong></button>
+        </div>
         <section className="space-y-3" aria-label="Filtros do extrato">
+          <select aria-label="Situação do lançamento" value={paymentFilter} onChange={e=>setPaymentFilter(e.target.value as typeof paymentFilter)} className="h-11 w-full rounded-xl border border-input bg-card px-3 text-sm">
+            <option value="todos">Todas as situações</option><option value="realizados">Realizados</option><option value="pendentes">Pendentes</option><option value="futuros">Futuros e hoje</option><option value="atrasados">Atrasados</option>
+          </select>
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold">📋 Extrato</h2>
             <Button variant="ghost" size="sm" aria-expanded={advancedFilters} aria-controls="advanced-statement-filters" onClick={()=>setAdvancedFilters(v=>!v)}><SlidersHorizontal className="mr-1.5 h-4 w-4"/>Filtros {advancedFilters?"−":"+"}</Button>
@@ -365,8 +377,8 @@ export function Lancamentos({ mode = "statement" }: { mode?: "statement" | "add"
       )}
       {activityRows.length > 0 && (
         <div className="space-y-8">
-          {renderGroup("✅ Realizados", "Já entraram no saldo.", activityRows.filter((r) => r.paid), true)}
-          {renderGroup("🕒 Pendentes", "Entram no saldo quando pagos ou recebidos.", activityRows.filter((r) => !r.paid), false)}
+          {activityRows.some(r=>r.paid) && renderGroup("✅ Realizados", "Já entraram no saldo.", activityRows.filter((r) => r.paid), true)}
+          {activityRows.some(r=>!r.paid) && renderGroup("🕒 Pendentes", "Entram no saldo quando pagos ou recebidos.", activityRows.filter((r) => !r.paid), false)}
         </div>
       )}
       <p className="text-xs text-muted-foreground">Só entram no saldo da conta quando marcados como pago ou recebido.</p>
