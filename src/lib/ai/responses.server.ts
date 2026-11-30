@@ -22,16 +22,17 @@ export function createResponsesCall(
     headers: { "Lovable-API-Key": config.apiKey, "X-Lovable-AIG-SDK": "vercel-ai-sdk" },
     fetch: runIdFetch.fetch,
   });
-  const reasoning = config.model !== "openai/chat-latest";
+  const gemini = config.model.startsWith("google/");
+  const reasoning = !gemini && config.model !== "openai/chat-latest";
   const result = streamText({
-    model: provider.responses(config.model),
+    model: gemini ? provider.chat(config.model) : provider.responses(config.model),
     // AI SDK 6 lacks `instructions`: rename this key to `system` there.
     ...(instructions ? { system: instructions } : {}),
     messages,
     maxRetries: 0,
     ...(schema ? { output: Output.object({ schema }) } : {}),
     abortSignal: request.signal,
-    providerOptions: {
+    providerOptions: gemini ? {} : {
       openai: {
         store: false,
         ...(reasoning
